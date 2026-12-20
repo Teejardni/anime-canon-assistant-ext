@@ -1,87 +1,121 @@
-"""Scrape animefillerlist.com for the bundled shows -> extension/data/.
+"""Build extension/data/ from the community data files in data-src/shows/.
 
-Run from the repo root:  python scripts/build_data.py
-Be polite: it waits between requests. Run it once per release, not in a loop.
+Offline and standard-library only. Run from the repo root:
+    python scripts/build_data.py                         # build everything in data-src/shows
+    python scripts/build_data.py --src data-src/examples # try the pipeline with the fictional example
+Exits with a list of problems if any data file is invalid.
 """
+import argparse
 import json
 import pathlib
 import re
-import time
+import sys
 
-import niquests
-from bs4 import BeautifulSoup
-
-BASE = "https://www.animefillerlist.com/shows/"
-OUT = pathlib.Path(__file__).resolve().parent.parent / "extension" / "data"
-DELAY = 2.0  # seconds between requests
-
-# Slugs are the last part of the show's URL on the site. Missing ones are reported.
-SHOWS = [
-    "detective-conan",
-    "one-piece",
-    "naruto",
-    "naruto-shippuden",
-    "boruto-naruto-next-generations",
-    "bleach",
-    "dragon-ball",
-    "dragon-ball-z",
-    "dragon-ball-super",
-    "dragon-ball-gt",
-    "fairy-tail",
-    "black-clover",
-    "hunter-x-hunter-2011",
-    "my-hero-academia",
-]
-
-KINDS = ("mixed", "manga", "anime", "filler")  # "mixed" first: its label also contains "filler"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_SRC = ROOT / "data-src" / "shows"
+OUT = ROOT / "extension" / "data"
+SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def kind(text):
-    t = text.lower()
-    return next((k for k in KINDS if k in t), None)
+def is_int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
 
 
-def parse_episodes(html):
-    soup = BeautifulSoup(html, "html.parser")
-    eps = {}
-    for row in soup.select("table tr"):
-        num, typ, title = (row.select_one(f"td.{c}") for c in ("Number", "Type", "Title"))
-        if not (num and typ):
+def check_ranges(name, ranges, total):
+    if not isinstance(ranges, list):
+        return [f"'{name}' must be a list of [start, end] pairs"]
+    errors, prev_end = [], 0
+    for r in ranges:
+        if not (isinstance(r, list) and len(r) == 2 and all(is_int(x) for x in r)):
+            errors.append(f"'{name}': {r!r} is not a [start, end] pair of integers")
             continue
-        m = re.match(r"\d+", num.get_text(strip=True))
-        k = kind(typ.get_text(strip=True))
-        if m and k:
-            n = int(m.group())
-            eps[n] = {"n": n, "t": k, "title": title.get_text(strip=True) if title else ""}
-    return [eps[n] for n in sorted(eps)]
+        a, b = r
+        if a < 1 or b < a or b > total:
+            errors.append(f"'{name}': {r} must satisfy 1 <= start <= end <= episodes ({total})")
+        elif a <= prev_end:
+            errors.append(f"'{name}': {r} overlaps the previous range or is out of order")
+        else:
+            prev_end = b
+    return errors
 
 
-def parse_title(html, slug):
-    h1 = BeautifulSoup(html, "html.parser").select_one("h1")
-    text = re.sub(r"\s*filler list\s*$", "", h1.get_text(strip=True), flags=re.I) if h1 else ""
-    return text or slug.replace("-", " ").title()
+def validate(show, expected_slug):
+    """Return a list of problems with one show's data (empty list = valid)."""
+    if not isinstance(show, dict):
+        return ["file must contain a JSON object"]
+    errors = []
+    slug = show.get("slug")
+    if not (isinstance(slug, str) and SLUG.match(slug)):
+        errors.append("'slug' must be lowercase letters, digits and dashes")
+    elif slug != expected_slug:
+        errors.append(f"'slug' ({slug}) must match the file name ({expected_slug})")
+    if not (isinstance(show.get("title"), str) and show["title"].strip()):
+        errors.append("'title' is required")
+    total = show.get("episodes")
+    if not (is_int(total) and total >= 1):
+        errors.append("'episodes' must be a whole number >= 1")
+        return errors
+    for key in ("filler", "mixed"):
+        errors += check_ranges(key, show.get(key, []), total)
+    if not errors:
+        f = {n for a, b in show.get("filler", []) for n in range(a, b + 1)}
+        m = {n for a, b in show.get("mixed", []) for n in range(a, b + 1)}
+        if f & m:
+            errors.append(f"episodes are in both 'filler' and 'mixed': {sorted(f & m)[:5]}")
+    if not (isinstance(show.get("basis"), str) and len(show["basis"].strip()) >= 10):
+        errors.append("'basis' is required: say how you know this (at least a short sentence)")
+    if not (isinstance(show.get("updated"), str) and DATE.match(show["updated"])):
+        errors.append("'updated' must be a date like 2026-12-18")
+    return errors
+
+
+def expand(show):
+    """Ranges -> one entry per episode: [{n, t}] with t in canon / mixed / filler."""
+    kinds = {}
+    for t in ("mixed", "filler"):
+        for a, b in show.get(t, []):
+            for n in range(a, b + 1):
+                kinds[n] = t
+    return [{"n": n, "t": kinds.get(n, "canon")} for n in range(1, show["episodes"] + 1)]
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", type=pathlib.Path, default=DEFAULT_SRC)
+    src = ap.parse_args().src
+
+    problems, shows = [], []
+    for path in sorted(src.glob("*.json")):
+        try:
+            show = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            problems.append(f"{path.name}: not valid JSON ({e})")
+            continue
+        errs = validate(show, path.stem)
+        problems += [f"{path.name}: {e}" for e in errs]
+        if not errs:
+            shows.append(show)
+    if problems:
+        sys.exit("Fix these first:\n  " + "\n  ".join(problems))
+
     (OUT / "shows").mkdir(parents=True, exist_ok=True)
-    index, missing = [], []
-    for slug in SHOWS:
-        r = niquests.get(BASE + slug, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
-        eps = parse_episodes(r.text) if r.status_code == 200 else []
-        if not eps:
-            missing.append(slug)
-            print(f"!! {slug}: HTTP {r.status_code}, {len(eps)} episodes parsed")
-        else:
-            title = parse_title(r.text, slug)
-            (OUT / "shows" / f"{slug}.json").write_text(
-                json.dumps({"slug": slug, "title": title, "eps": eps}, ensure_ascii=False)
-            )
-            index.append({"slug": slug, "title": title, "count": len(eps)})
-            print(f"ok {slug}: {len(eps)} episodes")
-        time.sleep(DELAY)
+    for old in (OUT / "shows").glob("*.json"):
+        old.unlink()  # never ship a show that was removed from the source
+    index = []
+    for show in shows:
+        eps = expand(show)
+        (OUT / "shows" / f"{show['slug']}.json").write_text(
+            json.dumps({"slug": show["slug"], "title": show["title"], "eps": eps}, ensure_ascii=False)
+        )
+        index.append({"slug": show["slug"], "title": show["title"], "count": len(eps)})
+        print(f"ok {show['slug']}: {len(eps)} episodes")
     index.sort(key=lambda s: s["title"].lower())
     (OUT / "index.json").write_text(json.dumps(index, ensure_ascii=False))
-    print(f"\nWrote {len(index)} shows. Problems: {missing or 'none'}")
+    # lets package.sh refuse to ship data that wasn't built from the public data-src/shows folder
+    (OUT / "_source.txt").write_text(pathlib.Path(src).resolve().relative_to(ROOT).as_posix()
+                                     if pathlib.Path(src).resolve().is_relative_to(ROOT) else "external")
+    print(f"Wrote {len(index)} show(s) to {OUT}" + ("" if index else " (nothing found in " + str(src) + ")"))
 
 
 if __name__ == "__main__":

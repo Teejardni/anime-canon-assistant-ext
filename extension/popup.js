@@ -5,7 +5,12 @@ import {
 
 const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
-const loadJSON = async (path) => (await fetch(path)).json();
+
+async function loadJSON(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  return r.json();
+}
 
 let eps = [];
 let slug = null;
@@ -13,7 +18,8 @@ let state = { progress: {}, lastShow: null };
 const save = () => api.storage.local.set(state);
 
 async function init() {
-  const index = await loadJSON("data/index.json");
+  let index = [];
+  try { index = await loadJSON("data/index.json"); } catch { /* shown as "no shows" below */ }
   const stored = await api.storage.local.get(["progress", "lastShow"]);
   state = { progress: stored.progress ?? {}, lastShow: stored.lastShow ?? null };
 
@@ -35,8 +41,18 @@ async function init() {
 async function pick(s) {
   slug = s;
   state.lastShow = s;
-  eps = (await loadJSON(`data/shows/${s}.json`)).eps;
   await save();
+  try {
+    eps = (await loadJSON(`data/shows/${s}.json`)).eps;
+  } catch {
+    eps = [];
+    $("next").textContent = "Couldn't load this show's data. Rebuild the data files and reload the extension.";
+    for (const id of ["skip", "stats"]) $(id).textContent = "";
+    $("done").disabled = true;
+    $("setLast").disabled = true;
+    return;
+  }
+  $("setLast").disabled = false;
   render();
 }
 
@@ -62,7 +78,12 @@ function render() {
   const next = nextCanon(eps, st.last, st.types);
   const p = progress(eps, st.last, st.types);
 
-  if (next) {
+  if (st.types.length === 0) {
+    $("next").textContent = "Tick at least one episode type below.";
+    $("skip").textContent = "";
+    $("done").textContent = "Nothing to track";
+    $("done").disabled = true;
+  } else if (next) {
     $("next").textContent = `Next canon: Ep ${next.n}` + (next.title ? ` — ${next.title}` : "");
     const k = skipCount(eps, st.last, next);
     $("skip").textContent = k ? `Skip ${k} non-canon episode${k > 1 ? "s" : ""} (${st.last + 1}–${next.n - 1})` : "";
@@ -108,7 +129,7 @@ function wireBackup() {
     state.progress = { ...state.progress, ...imported };
     await save();
     $("backupMsg").textContent = `Imported ${Object.keys(imported).length} show(s).`;
-    if (slug) render();
+    if (slug && eps.length) render();
   };
 }
 

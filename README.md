@@ -36,8 +36,6 @@ python3 -m unittest discover -s tests    # data validation and build
 ./scripts/package.sh    # dist/anime-canon-assistant-<version>-firefox.zip and -chrome.zip
 ```
 
-Store text and a release checklist are in [docs/store-listing.md](docs/store-listing.md).
-
 ## Data
 
 Canon/filler classifications live in [`data-src/shows/`](data-src/README.md), one small JSON file per show,

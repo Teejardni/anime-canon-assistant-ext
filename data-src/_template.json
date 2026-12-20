@@ -1,0 +1,8 @@
+{
+  "slug": "show-name-in-lowercase-with-dashes",
+  "title": "Show Name",
+  "episodes": 100,
+  "filler": [[10, 15], [40, 40]],
+  "mixed": [[22, 23]],
+  "updated": "2026-12-18"
+}

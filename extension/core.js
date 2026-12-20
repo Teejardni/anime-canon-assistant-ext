@@ -1,10 +1,14 @@
 // Pure logic, no browser APIs, so it can be unit-tested with node.
 export const CANON_TYPES = {
-  manga: "Manga canon",
+  canon: "Canon",
   mixed: "Mixed canon/filler",
-  anime: "Anime canon",
 };
 export const DEFAULT_TYPES = Object.keys(CANON_TYPES);
+
+const LEGACY_TYPES = { manga: "canon", anime: "canon" };
+const cleanTypes = (arr) => [...new Set(
+  arr.map((t) => LEGACY_TYPES[t] ?? t).filter((t) => t in CANON_TYPES)
+)];
 
 const isCanon = (ep, types) => types.includes(ep.t);
 
@@ -34,7 +38,7 @@ export function showState(progressMap, slug) {
   const s = progressMap?.[slug] ?? {};
   return {
     last: parseEp(s.last) ?? 0,
-    types: Array.isArray(s.types) ? s.types.filter((t) => t in CANON_TYPES) : [...DEFAULT_TYPES],
+    types: Array.isArray(s.types) ? cleanTypes(s.types) : [...DEFAULT_TYPES],
   };
 }
 

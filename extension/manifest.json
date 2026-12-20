@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Anime Canon Assistant",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Track your progress in long-running anime and see the next canon episode, skipping filler.",
   "permissions": ["storage"],
   "browser_specific_settings": {
